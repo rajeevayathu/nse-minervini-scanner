@@ -2043,6 +2043,7 @@ function _downloadNewSubCsv(){
       s.vcp ? 'Y' : 'N',
     ]);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var blob = new Blob([csv], {type:'text/csv'});
   var a = document.createElement('a');
@@ -3768,7 +3769,7 @@ function downloadCurrentScreen(){
     });
   } else if(isCci){
     var tf = currentScreen.includes('weekly') ? 'Weekly' : 'Daily';
-    rows.push(['Trading Symbol','Ticker','Price','RS Rank','CCI34 '+tf,'Prev CCI','% from MA50','% from EMA21','% from EMA10','Prev Pivot High','% from Pivot','Pivot Crossed','Date','VCP Daily','VCP Weekly','Qtr','EPS YoY','EPS QoQ','Rev YoY','Rev QoQ','NP YoY','NP QoQ']);
+    rows.push(['Trading Symbol','Ticker','Price','RS Rank','CCI34 '+tf,'Prev CCI','% from MA50','% from EMA21','% from EMA10','Weekly Pivot High','% from W Pivot','W Pivot Crossed','W Pivot Weeks Ago','Date','VCP Daily','VCP Weekly','Qtr','EPS YoY','EPS QoQ','Rev YoY','Rev QoQ','NP YoY','NP QoQ']);
     stocks.forEach(function(s){
       var sym = (s.ticker||'').replace('.NS','');
       rows.push([sym+',', sym,
@@ -3779,9 +3780,10 @@ function downloadCurrentScreen(){
         s.pct_from_ma50  != null ? s.pct_from_ma50.toFixed(1)+'%'  : '',
         s.pct_from_ema21 != null ? s.pct_from_ema21.toFixed(1)+'%' : '',
         s.pct_from_ema10 != null ? s.pct_from_ema10.toFixed(1)+'%' : '',
-        s.pivot_high     != null ? s.pivot_high.toFixed(2) : '',
-        s.pct_from_pivot != null ? s.pct_from_pivot.toFixed(1)+'%' : '',
-        s.pivot_crossed  ? 'Yes' : 'No',
+        s.pivot_high_w   != null ? s.pivot_high_w.toFixed(2) : '',
+        (s.pivot_high_w && s.price) ? ((s.price/s.pivot_high_w-1)*100).toFixed(1)+'%' : '',
+        s.pivot_crossed_w ? 'Yes' : 'No',
+        s.pivot_bars_ago_w != null ? s.pivot_bars_ago_w : '',
         s.added_date || '',
         s.vcp_last_daily  || '',
         s.vcp_last_weekly || '',
@@ -3924,6 +3926,7 @@ function downloadCurrentScreen(){
     });
   }
 
+  rows = _addPivotCols(rows);
   // Build CSV string — wrap cells with commas in quotes
   var csv = rows.map(function(row){
     return row.map(function(cell){
@@ -3959,6 +3962,63 @@ function downloadCurrentScreen(){
   } else {
     _browserDownload(filename, csv);
   }
+}
+
+// ── Pivot columns for every download ─────────────────────────────────────────
+// Appends the same daily + weekly 10/10 pivot columns to any stock export.
+// Pivot data is looked up by ticker across all screens; % is from the live price.
+var _PIV_DROP = ['Prev Pivot High','% from Pivot','Pivot Crossed','Pivot Bars Ago',
+  'Daily Pivot','Weekly Pivot','Crossed','Pivot Age (bars)','PivotD%','PivotW%',
+  'Weekly Pivot High','% from W Pivot','W Pivot Crossed','W Pivot Weeks Ago'];
+var _PIV_HDRS = ['D Pivot High','% from D Pivot','D Pivot Crossed','D Pivot Bars Ago',
+  'W Pivot High','% from W Pivot','W Pivot Crossed','W Pivot Weeks Ago'];
+function _pivSym(v){
+  return String(v == null ? '' : v).replace(/[",]/g,'').replace(/\.NS$/i,'').trim().toUpperCase();
+}
+function _pivIndex(){
+  var idx = {};
+  var scr = (typeof D !== 'undefined' && D && D.screens) ? D.screens : {};
+  Object.keys(scr).forEach(function(k){
+    var st = scr[k] && scr[k].stocks;
+    if(!Array.isArray(st)) return;
+    st.forEach(function(s){
+      if(!s || !s.ticker) return;
+      var t = _pivSym(s.ticker), cur = idx[t];
+      var score = (s.pivot_high != null ? 1 : 0) + (s.pivot_high_w != null ? 1 : 0);
+      if(!cur || score > cur._sc){ idx[t] = {s: s, _sc: score}; }
+    });
+  });
+  return idx;
+}
+function _addPivotCols(rows){
+  if(!rows || !rows.length) return rows;
+  var hdr = rows[0].map(function(h){ return String(h); });
+  var tcol = ['Ticker','Symbol','Trading Symbol'].map(function(n){ return hdr.indexOf(n); })
+               .filter(function(i){ return i >= 0; })[0];
+  if(tcol == null) tcol = 0;
+  var hasBase = hdr.indexOf('Base Pivot') >= 0;   // base-pivot screens: keep their own columns
+  var drop = {};
+  hdr.forEach(function(h, i){
+    if(_PIV_DROP.indexOf(h) >= 0 && !(hasBase && h === '% from Pivot')) drop[i] = 1;
+  });
+  var idx = _pivIndex();
+  function pct(p, piv){ return (p && piv) ? ((p/piv - 1)*100).toFixed(1)+'%' : ''; }
+  return rows.map(function(r, ri){
+    var out = r.filter(function(_, i){ return !drop[i]; });
+    if(ri === 0) return out.concat(_PIV_HDRS);
+    var e = idx[_pivSym(r[tcol])];
+    var s = e ? e.s : {};
+    return out.concat([
+      s.pivot_high   != null ? s.pivot_high.toFixed(2) : '',
+      pct(s.price, s.pivot_high),
+      s.pivot_high   != null ? (s.pivot_crossed ? 'Yes' : 'No') : '',
+      s.pivot_bars_ago != null ? s.pivot_bars_ago : '',
+      s.pivot_high_w != null ? s.pivot_high_w.toFixed(2) : '',
+      pct(s.price, s.pivot_high_w),
+      s.pivot_high_w != null ? (s.pivot_crossed_w ? 'Yes' : 'No') : '',
+      s.pivot_bars_ago_w != null ? s.pivot_bars_ago_w : ''
+    ]);
+  });
 }
 
 function _browserDownload(filename, csv){
@@ -4781,7 +4841,7 @@ function renderIpoBaseTable(stocks){
     +'<th onclick="sortBy(\'tight_range_pct\')" title="Range in last 2 weeks — tighter = coiling">2W Tight</th>'
     +'<th onclick="sortBy(\'base_days\')" title="Number of trading days in the base">Base Days</th>'
     +'<th onclick="sortBy(\'base_vol_ratio\')" title="Base avg volume vs pre-base — <0.8 = drying up (constructive)">Vol Dry-up</th>'
-    +'<th onclick="sortBy(\'weekly_pivot\')" title="Highest weekly high in the last 2-4 weeks — the exact Minervini buy point">W Pivot</th>'
+    +'<th onclick="sortBy(\'weekly_pivot\')" title="Latest confirmed weekly pivot high (10/10) — the Minervini buy point">W Pivot</th>'
     +'<th onclick="sortBy(\'pct_from_weekly_pivot\')" title="% from weekly pivot: negative = below pivot (building base), near 0 = at buy point, positive = broke out">% from Pivot</th>'
     +'<th onclick="sortBy(\'vol_ratio\')">Today Vol</th>'
     +'<th onclick="sortBy(\'vcp_last_daily\')">VCP-D</th>'
@@ -4834,6 +4894,8 @@ function renderIpoBaseTable(stocks){
     html += '<td style="color:var(--muted)">'+bDays+'</td>';
     html += '<td style="color:'+bVolCol+';font-weight:700">'+bVolR+'</td>';
 
+    // Recompute from the live price so it stays consistent with the Price column
+    if(s.weekly_pivot && s.price) s.pct_from_weekly_pivot = Math.round((s.price/s.weekly_pivot-1)*1000)/10;
     var pivotPrice = s.weekly_pivot != null ? _currencySymbol+num(s.weekly_pivot) : '—';
     var pivotPct   = s.pct_from_weekly_pivot != null ? s.pct_from_weekly_pivot.toFixed(1)+'%' : '—';
     // Green: within 3% below or above pivot (buy zone). Amber: 3-10% below. Muted: >10% below. Cyan: broke out >5%.
@@ -5038,6 +5100,7 @@ function downloadRsTrendCsv(type){
     rows.push([s.ticker, s.rs_rank||'', s.passed||'', s.price||'', s.pct_from_high!=null?s.pct_from_high.toFixed(1):'',
       s.vol_ratio!=null?s.vol_ratio.toFixed(2):'', s.vcp_last_daily||'', s.vcp_last_weekly||'']);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var a = document.createElement('a');
   a.href = 'data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
@@ -5180,6 +5243,7 @@ function downloadDPivotCsv(){
       s.pivot_bars_ago!=null?s.pivot_bars_ago:'',
       s.vol_ratio!=null?s.vol_ratio.toFixed(2):'']);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var a = document.createElement('a');
   a.href = 'data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
@@ -5330,6 +5394,7 @@ function downloadWPivotCsv(){
       s.pivot_crossed_w?'YES':'NO',
       s.vol_ratio!=null?s.vol_ratio.toFixed(2):'']);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var a = document.createElement('a');
   a.href = 'data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
@@ -5451,6 +5516,7 @@ function downloadNBPCsv(){
       s.base_wks||'', s.base_depth_pct||'',
       s.base_status||'', s.vol_ratio!=null?s.vol_ratio.toFixed(2):'']);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var a = document.createElement('a'); a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
   a.download='us_near_base_pivot.csv'; a.click();
@@ -5605,6 +5671,7 @@ function downloadAIPivCsv(){
       s.base_pivot!=null?s.base_pivot:'', s.pct_from_base_pivot!=null?s.pct_from_base_pivot:'',
       s.base_wks||'', s.base_status||'']);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var a = document.createElement('a'); a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
   a.download='ai_near_base_pivot.csv'; a.click();
@@ -5739,6 +5806,7 @@ function downloadHM20Csv(){
       s.near_ath?'Yes':'No'
     ]);
   });
+  rows = _addPivotCols(rows);
   var csv = rows.map(function(r){ return r.join(','); }).join('\n');
   var a = document.createElement('a'); a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
   a.download='near_high_ma20.csv'; a.click();
@@ -5979,7 +6047,7 @@ function downloadHighsCsv(type){
     'C1','C2','C3','C4','C5','C6','C7','C8'
   ]);
 
-  var rows = [_row(hdrs)];
+  var rows = [hdrs];
   stocks.forEach(function(s){
     var cr = s.criteria || {};
     var r = [
@@ -6002,10 +6070,11 @@ function downloadHighsCsv(type){
       cr.c1?'Y':'N', cr.c2?'Y':'N', cr.c3?'Y':'N', cr.c4?'Y':'N',
       cr.c5?'Y':'N', cr.c6?'Y':'N', cr.c7?'Y':'N', cr.c8?'Y':'N'
     ]);
-    rows.push(_row(r));
+    rows.push(r);
   });
 
-  var csv = rows.join('\r\n');
+  rows = _addPivotCols(rows);
+  var csv = rows.map(_row).join('\r\n');
   var blob = new Blob(['﻿' + csv], {type:'text/csv;charset=utf-8;'});
   var url  = URL.createObjectURL(blob);
   var a    = document.createElement('a');

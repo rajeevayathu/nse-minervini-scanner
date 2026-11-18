@@ -14,7 +14,7 @@ Usage:
 import yfinance as yf
 import pandas as pd
 import numpy as np
-import json, os, sys, time, pickle, io
+import json, os, sys, time, pickle, io, re
 import urllib.request
 import urllib.parse
 import concurrent.futures
@@ -1364,7 +1364,7 @@ def detect_ipo_near_pivot(df, listing_date_str, rs_rank=0):
       - RS rank >= 50
       - Price above MA50 (uptrend intact)
       - Within 25% of all-time high (not broken down)
-      - Weekly pivot (highest weekly high, last 3-4 weeks) computed
+      - Weekly pivot = latest confirmed 10/10 weekly pivot high
       - Current price within 5% BELOW or 3% ABOVE the weekly pivot (the buy zone)
     """
     MAX_MONTHS    = 18
@@ -1372,7 +1372,6 @@ def detect_ipo_near_pivot(df, listing_date_str, rs_rank=0):
     ATH_PROXIMITY = 0.25   # within 25% of ATH
     PIVOT_BELOW   = -5.0   # must be no more than 5% below pivot
     PIVOT_ABOVE   =  3.0   # not more than 3% above (avoid chasing)
-    LOOK_BACK_W   = 4      # use last 4 weekly candles for pivot
 
     try:
         if listing_date_str is None or len(df) < 50:
@@ -1401,13 +1400,11 @@ def detect_ipo_near_pivot(df, listing_date_str, rs_rank=0):
             if curr < ma50:
                 return False, None
 
-        # Weekly pivot — highest weekly high over last LOOK_BACK_W weeks
-        try:
-            df_w = df.resample('W').agg({'High': 'max', 'Low': 'min', 'Close': 'last'})
-            weekly_pivot = float(df_w['High'].iloc[-LOOK_BACK_W:].max())
-        except Exception:
-            # Fallback for MultiIndex columns: use daily highs of last N*5 days
-            weekly_pivot = float(h.iloc[-LOOK_BACK_W * 5:].max())
+        # Weekly pivot — most recent confirmed weekly pivot high (10/10, TradingView
+        # "Pivot Points High Low"), same definition as pivot_high_w elsewhere
+        weekly_pivot, _, _ = calc_pivot_high(df, weekly=True)
+        if not weekly_pivot:
+            return False, None
         pct_from_w_pivot  = round((curr / weekly_pivot - 1) * 100, 1)
 
         if not (PIVOT_BELOW <= pct_from_w_pivot <= PIVOT_ABOVE):
@@ -3969,7 +3966,7 @@ def run():
 
         # ── IPO Near Pivot (actionable: ≤18 months, within 5% of weekly pivot) ─
         _ipo_piv_ok, _ipo_piv_det = detect_ipo_near_pivot(df, _ld, rs_rank=ev.get('rs_rank', 0))
-        if _ipo_piv_ok:
+        if _ipo_piv_ok and not re.search(r'BETA\b|BEES\b|ETF\b|CASE\b', sym.split('.')[0] + ' '):
             screens['ipo_near_pivot']['stocks'].append(
                 build_entry(sym, ev, {'added_date': today_str, **(_ipo_piv_det or {})})
             )
